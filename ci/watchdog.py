@@ -13,6 +13,8 @@ never get these mails. If GitHub cannot be asked about earlier runs, a failed ru
 many than silence) and a good run sends nothing. Manual runs (workflow_dispatch) send nothing: someone is watching.
 Timer runs count as scheduled (29a): the VPS timer lh-tick starts alerts on time with workflow_dispatch and input
 timed=true (run name "alerts timer <env>", env TIMED=yes), because GitHub's own scheduler skips or delays many runs.
+31a: the same for notices: each "alerts timer prod" run starts notices.yml with timed=true (run name "notices timer
+prod"), so those runs are part of the notices history too.
 Python standard library only (plus pyyaml when installed), so it still works when an earlier setup step failed.
 
     python3 ci/watchdog.py --workflow alerts --env prod --result failure
