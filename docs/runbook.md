@@ -106,6 +106,16 @@ second alerts run sends nothing new (each finding once).
 | 04:53, 06:53 ... 20:53 | `alerts.yml`, env prod, both repos | `alerts timer prod` |
 | 07:07 | `alerts.yml`, env test, both repos | `alerts timer test` |
 | 00:01 | `simulator.yml` (test and prod), both repos | `simulator timer` |
+| right after each `alerts timer prod` (04:53 ... 20:53) | `notices.yml`, env prod, both repos (started by the alerts run itself, 31a) | `notices timer prod` |
+| Monday 08:53 | weekly digest, inside that `alerts timer prod` run (31a) | `alerts timer prod` |
+
+31a: the business notices (figures delayed, up to date again, group merge) and the Monday digest were still left to
+GitHub's scheduler and came hours late (8 Dec 2026: merge notice at 13:07 instead of about 05:00; 7 Dec digest at
+19:45 instead of 09:17). Nothing changed on the VPS: the timed alerts run starts `notices.yml` with the workflow's own
+token (`actions: write` in alerts.yml) and sends the digest in its Monday 08:53 run. GitHub's schedules stay as the
+fallback: the notices gate job skips a scheduled run when a `notices timer prod` run started in the last 125 minutes,
+and every notice and digest is sent once (`ops.notice_log`). If starting `notices.yml` fails, the alerts run stays
+green (warning in its log) and the schedule covers it.
 
 - On the VPS: `/usr/local/bin/lh-tick`, units `lh-tick@.service` and `lh-tick-*.timer` in `/etc/systemd/system/`,
   token in `/etc/lh-tick/token.env` (root only, mode 600). The service runs as a throw-away system user with no home

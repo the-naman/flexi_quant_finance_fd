@@ -1,4 +1,5 @@
 name: notices
+run-name: ${{ inputs.timed && 'notices timer prod' || 'notices' }}
 
 # 10e: business notices (same file in both repos). Every two hours from 03:41 IST it asks Databricks how the last
 # daily run went and mails the business roles in plain language (ci/notices.py):
@@ -8,6 +9,11 @@ name: notices
 # By hand: Actions -> notices -> Run workflow; choose env and dry run (dry run = print only, send nothing).
 # 28a: if a scheduled run fails (e.g. Databricks paused), ci/watchdog.py mails the fixers (never business roles) once,
 # a daily reminder while it stays down, and "monitoring back" when it works again (roles: config/ci.yml -> watchdog).
+# 31a: GitHub's scheduler delayed these runs by hours (8 Dec: the 07 Dec merge notice went out at 13:07 although the
+# group run finished at 04:08). Each "alerts timer prod" run (VPS timer lh-tick, 04:53-20:53 IST) now starts this
+# workflow right after it: workflow_dispatch with timed=true, env prod, mode send, run name "notices timer prod". A timer
+# run behaves like a scheduled run (watchdog included). The schedule below stays as a fallback only: its gate job skips
+# it when a timer run started in the last 125 minutes, and a notice is never sent twice anyway (ops.notice_log).
 
 on:
   schedule:
@@ -24,17 +30,43 @@ on:
         description: dry-run = print, send nothing; sample = print all notices with today's data; send = for real
         options: [dry-run, sample, send]
         default: dry-run
+      timed:
+        type: boolean
+        description: Set only by "alerts timer prod" (31a) - runs like a scheduled run (env prod, mode send, watchdog)
+        default: false
 
 permissions:
   contents: read
-  actions: read      # 28a: the watchdog reads earlier runs of this workflow
+  actions: read      # 28a: the watchdog reads earlier runs of this workflow; 31a: the gate job reads timer runs
 
 concurrency:
   group: notices-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
+  gate:
+    # 31a: GitHub's own schedule is the fallback. Skip it when "alerts timer prod" already started this slot.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.look.outputs.skip }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          since=$(date -u -d '125 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
+          n=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/notices.yml/runs" \
+                -f event=workflow_dispatch -f "created=>=${since}" -f per_page=50 \
+                --jq '[.workflow_runs[] | select(.display_title == "notices timer prod" and .conclusion != "failure")] | length') \
+            || { echo "::warning::could not read the timer runs; checking anyway"; n=0; }
+          echo "timer runs since ${since}: ${n}"
+          if [ "${n:-0}" -gt 0 ]; then echo "skip=yes" >> "$GITHUB_OUTPUT"; else echo "skip=no" >> "$GITHUB_OUTPUT"; fi
+
   notices:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'yes' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -56,8 +88,8 @@ jobs:
           MAIL_MANAGER: ${{ secrets.MAIL_MANAGER }}
           MAIL_BIZMANAGER: ${{ secrets.MAIL_BIZ_MANAGER }}
           MAIL_MANAGEMENT: ${{ secrets.MAIL_MANAGEMENT }}
-          ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.env || 'prod' }}
-          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'send' }}
+          ENV: ${{ github.event_name == 'workflow_dispatch' && !inputs.timed && inputs.env || 'prod' }}
+          MODE: ${{ github.event_name == 'workflow_dispatch' && !inputs.timed && inputs.mode || 'send' }}
         run: |
           case "$MODE" in
             dry-run) flag="--dry-run" ;;
@@ -66,10 +98,11 @@ jobs:
           esac
           python ci/notices.py --env "$ENV" $flag
       - name: Watchdog, mail the fixers when this scheduled check fails or recovers (28a, ci/watchdog.py)
-        if: always() && github.event_name == 'schedule'
+        if: always() && (github.event_name == 'schedule' || inputs.timed)
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RESULT: ${{ job.status }}
+          TIMED: ${{ inputs.timed && 'yes' || 'no' }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
           MAIL_DEVELOPER: ${{ secrets.MAIL_DEVELOPER }}

@@ -62,21 +62,31 @@ def test_recipients_are_fixers_only():
     assert "bizmanager" not in roles
 
 
+MAIN = {"alerts": "Look at the health views", "notices": "Check the last run"}
+
+
+def step(flow, job, start):
+    """The step of <job> whose name starts with <start>."""
+    found = [s for s in flow["jobs"][job]["steps"] if str(s.get("name", "")).startswith(start)]
+    assert len(found) == 1, start
+    return found[0]
+
+
 @pytest.mark.parametrize("wf", ["alerts", "notices"])
 def test_workflow_runs_the_watchdog(wf):
     text = (ROOT / ".github" / "workflows" / f"{wf}.yml").read_text()
     flow = yaml.safe_load(text)
-    assert flow["permissions"] == {"contents": "read", "actions": "read"}
+    # 31a: alerts may start notices.yml (actions: write); notices only reads runs
+    want_perm = {"alerts": "write", "notices": "read"}
+    assert flow["permissions"] == {"contents": "read", "actions": want_perm[wf]}
     steps = flow["jobs"][wf]["steps"]
     last = steps[-1]
-    want = {
-        "alerts": "always() && (github.event_name == 'schedule' || inputs.timed)",  # 29a: VPS timer runs count too
-        "notices": "always() && github.event_name == 'schedule'",
-    }
-    assert last["if"] == want[wf]
+    # 29a / 31a: timer runs count as scheduled runs in both workflows
+    assert last["if"] == "always() && (github.event_name == 'schedule' || inputs.timed)"
     assert f"ci/watchdog.py --workflow {wf}" in last["run"]
     assert last["env"]["RESULT"] == "${{ job.status }}"
-    assert steps[-2].get("timeout-minutes") == 12  # the main step fails on a hang, the job does not time out
+    assert last["env"]["TIMED"] == "${{ inputs.timed && 'yes' || 'no' }}"
+    assert step(flow, wf, MAIN[wf]).get("timeout-minutes") == 12  # the main step fails on a hang, not the job
     assert "MAIL_BIZMANAGER" not in last["env"]
 
 
@@ -99,7 +109,7 @@ class FakeSMTP:
         FakeSMTP.sent.append(msg)
 
 
-def main(monkeypatch, result, answer, event="schedule", timed="", dispatched=()):
+def main(monkeypatch, result, answer, event="schedule", timed="", dispatched=(), workflow="alerts"):
     """Run the script as GitHub would. answer: the scheduled runs GitHub returns, or an HTTP status code;
     dispatched: the workflow_dispatch runs (29a: timer runs and manual runs)."""
     FakeSMTP.sent = []
@@ -130,7 +140,7 @@ def main(monkeypatch, result, answer, event="schedule", timed="", dispatched=())
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("TIMED", timed)
-    monkeypatch.setattr("sys.argv", ["watchdog.py", "--workflow", "alerts", "--env", "prod", "--result", result])
+    monkeypatch.setattr("sys.argv", ["watchdog.py", "--workflow", workflow, "--env", "prod", "--result", result])
     runpy.run_path(str(ROOT / "ci" / "watchdog.py"), run_name="__main__")
     return FakeSMTP.sent
 
@@ -204,22 +214,70 @@ def test_alerts_workflow_takes_timer_runs():
     assert flow["run-name"] == "${{ inputs.timed && format('alerts timer {0}', inputs.env) || 'alerts' }}"
     timed = flow[True]["workflow_dispatch"]["inputs"]["timed"]  # yaml reads the key "on" as True
     assert timed["type"] == "boolean" and timed["default"] is False
-    env = flow["jobs"]["alerts"]["steps"][-2]["env"]
+    env = step(flow, "alerts", MAIN["alerts"])["env"]
     assert "!inputs.timed" in env["MODE"] and "inputs.timed" in env["SCHEDULED"]
     assert flow["jobs"]["alerts"]["steps"][-1]["env"]["TIMED"] == "${{ inputs.timed && 'yes' || 'no' }}"
 
 
-def test_stream_schedule_is_only_a_fallback():
-    path = ROOT / ".github" / "workflows" / "stream.yml"
-    if not path.exists():
-        pytest.skip("stream.yml exists in FQF only")
-    flow = yaml.safe_load(path.read_text())
-    assert flow["run-name"] == "${{ inputs.timed && 'stream timer' || 'stream' }}"
-    assert flow["permissions"] == {"contents": "read", "actions": "read"}
-    gate, produce = flow["jobs"]["gate"], flow["jobs"]["produce"]
+# 31a: the notices and the Monday digest ride on "alerts timer prod", so they no longer wait for GitHub's scheduler
+def test_alerts_timer_starts_the_notices():
+    flow = yaml.safe_load((ROOT / ".github" / "workflows" / "alerts.yml").read_text())
+    s = step(flow, "alerts", "Timer run, start the business notices")
+    assert s["if"] == "always() && inputs.timed && inputs.env == 'prod' && inputs.what == 'alerts'"
+    # a failed start never makes the alerts run red (the notices schedule is the fallback)
+    assert s["continue-on-error"] is True
+    assert "gh workflow run notices.yml" in s["run"] and "-f timed=true" in s["run"] and "-f env=prod" in s["run"]
+    assert "-f mode=send" in s["run"] and '--ref "$GITHUB_REF_NAME"' in s["run"]
+    assert s["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    names = [x.get("name", "") for x in flow["jobs"]["alerts"]["steps"]]
+    assert names.index(s["name"]) == len(names) - 2  # right before the watchdog
+
+
+def test_monday_digest_on_the_0853_timer_run():
+    flow = yaml.safe_load((ROOT / ".github" / "workflows" / "alerts.yml").read_text())
+    s = step(flow, "alerts", "Monday 08:53 IST timer run")
+    assert s["if"] == "inputs.timed && inputs.env == 'prod' && inputs.what == 'alerts'"
+    assert "TZ=Asia/Kolkata date +%u" in s["run"] and '[ "$day" = 1 ]' in s["run"]
+    assert '[ "$hour" = 08 ]' in s["run"] and '[ "$hour" = 09 ]' in s["run"]
+    assert "ci/alerts.py --env prod --digest --scheduled" in s["run"]
+    assert s.get("timeout-minutes") == 12
+    assert "MAIL_BIZMANAGER" not in s["env"]  # digest roles are the fixers + Management (config/alerts.yml)
+
+
+def test_notices_workflow_takes_timer_runs():
+    flow = yaml.safe_load((ROOT / ".github" / "workflows" / "notices.yml").read_text())
+    assert flow["run-name"] == "${{ inputs.timed && 'notices timer prod' || 'notices' }}"
+    timed = flow[True]["workflow_dispatch"]["inputs"]["timed"]
+    assert timed["type"] == "boolean" and timed["default"] is False
+    env = step(flow, "notices", MAIN["notices"])["env"]
+    assert env["ENV"] == "${{ github.event_name == 'workflow_dispatch' && !inputs.timed && inputs.env || 'prod' }}"
+    assert env["MODE"] == "${{ github.event_name == 'workflow_dispatch' && !inputs.timed && inputs.mode || 'send' }}"
+    assert "MAIL_BIZMANAGER" in env  # business notices reach the BizManager in prod (config/jobs.yml)
+    gate, job = flow["jobs"]["gate"], flow["jobs"]["notices"]
     assert gate["if"] == "github.event_name == 'schedule'"
-    assert '"stream timer"' in gate["steps"][0]["run"] and "125 minutes ago" in gate["steps"][0]["run"]
-    assert produce["needs"] == "gate" and "needs.gate.outputs.skip != 'yes'" in produce["if"]
-    assert "inputs.timed" in produce["strategy"]["matrix"]["env"]
-    step = produce["steps"][-1]["env"]
-    assert "!inputs.timed" in step["DRY"] and "inputs.timed" in step["SCHEDULED"]
+    assert '"notices timer prod"' in gate["steps"][0]["run"] and "125 minutes ago" in gate["steps"][0]["run"]
+    assert job["needs"] == "gate" and "needs.gate.outputs.skip != 'yes'" in job["if"]
+
+
+def test_notices_timer_runs_are_part_of_the_watchdog_history(monkeypatch):
+    # 31a: the newest earlier run is a failed "notices timer prod" run; a manual "notices" run in between does not
+    # count; the older scheduled run was fine: this good scheduled run sends "back"
+    sent = main(
+        monkeypatch,
+        "success",
+        [run(5, "success", "2026-12-08T01:11:00Z")],
+        dispatched=[
+            timer_run(7, "success", "2026-12-08T03:30:00Z", title="notices"),
+            timer_run(8, "failure", "2026-12-08T03:25:00Z", title="notices timer prod"),
+        ],
+        workflow="notices",
+    )
+    assert len(sent) == 1 and "Monitoring back" in sent[0]["Subject"]
+
+
+def test_notices_timer_run_failure_mails_the_fixers(monkeypatch):
+    earlier = [timer_run(8, "success", "2026-12-08T01:25:00Z", title="notices timer prod")]
+    sent = main(
+        monkeypatch, "failure", [], event="workflow_dispatch", timed="yes", dispatched=earlier, workflow="notices"
+    )
+    assert len(sent) == 1 and "Monitoring stopped" in sent[0]["Subject"]

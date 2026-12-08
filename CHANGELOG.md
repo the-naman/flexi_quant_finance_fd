@@ -3,6 +3,15 @@
 Notable changes to this platform, newest first (same file in both repos). Format based on Keep a Changelog; dates in IST.
 
 ## Unreleased (dev)
+### Changed (31a)
+- Business notices and the Monday digest on time: on 8 Dec the group merge notice for 07 Dec went out at 13:07
+  (the group run had finished at 04:08) and the 7 Dec weekly report at 19:45 (planned 09:17), because both were still
+  left to GitHub's scheduler. Every `alerts timer prod` run (VPS timer, 04:53-20:53 IST) now starts `notices.yml`
+  right after its check (workflow_dispatch, `timed=true`, run name `notices timer prod`; `alerts.yml` gets
+  `actions: write` for that), and its Monday 08:53 IST run also sends the weekly digest. A timed notices run behaves
+  like a scheduled one (env prod, mode send, watchdog). GitHub's schedules stay as fallbacks: the new notices gate job
+  skips a scheduled run when a timer run started in the last 125 minutes; notices and digest are sent once anyway
+  (`ops.notice_log`). No VPS change.
 ### Added
 - Nightly simulator on the VPS timer `lh-tick` (30a, `docs/runbook.md` section 7): GitHub started the 00:01 IST
   simulator 4-7.5 h late on 15-18 Nov, so the 03:00/04:00 daily jobs read an empty landing folder and the chain job then

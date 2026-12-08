@@ -2,6 +2,8 @@
 Databricks lakehouse of Flexi Quant Finance (FQF, the acquired lender), built to the parent's standard; its prod Gold
 feeds the group view in `bio_health_group_hd`. Includes the real-time payment stream.
 
+**Status:** live in dev, test and prod since 23 Oct 2026. All data is synthetic (no real people).
+
 ## The problem
 A healthcare group (BHG) acquired a lender (FQF). The parent had standard pipelines; the child's data was spread over
 8 sources in 6 formats, messy and duplicated. The task: build the child's pipelines to the parent's standard, keep
@@ -42,7 +44,7 @@ catalogs with `bronze`, `silver`, `gold` and `ops`; BHG prod reads FQF prod Gold
 | Group view | 401 people matched across companies of 1,180; 352 of 381 hospital-bill payouts matched; intercompany money counted once |
 | Real time | Kafka -> Structured Streaming -> 10-minute windows -> failed-payment velocity alert, mailed once |
 | Release safety | PRs with approval, 10 checks + tests + CodeQL, hotfix path with back-merge proven in prod, Asset Bundle validated in CI |
-| Operations | jobs as code on a night schedule, simulator chain, alerts and weekly digest, runbook and disaster-recovery note |
+| Operations | jobs as code on a night schedule, on-time starts from a small timer server (GitHub schedules as fallback), simulator chain, retry after a timeout, HTML alerts and weekly digest, monitoring watchdog, runbook and disaster-recovery note |
 | Performance | prod daily runs 11-14 min -> 7-10 min after measured tuning |
 
 ## Security and privacy
@@ -123,7 +125,7 @@ a failed deploy goes to the fixers and Management only, never to the Business Ma
 | dev activity | `ci/alerts.py --env dev --dev-activity` (daily 20:49 IST) | every dev job run of the day, to Developer and Team Lead (requirement 10) |
 | your own dev run | Databricks (`config/jobs.yml` notify.dev) | each person's dev job mails only its owner, on failure and on success |
 
-All of these except the Databricks ones are HTML mails (28d, `ci/mailer.py`): colour shows the state (green done,
+All of these except the Databricks ones are HTML mails (28d, `ci/mailer.py`, plain text inside, no remote images or tracking): colour shows the state (green done,
 amber warning, red failure, blue info, yellow urgent hotfix), the plain text travels with it. Failed-payment velocity
 always comes as its own red mail.
 
@@ -136,7 +138,7 @@ Try it: Actions -> **alerts** -> Run workflow, env test, what alerts or digest, 
 
 ## Real-time payment events (5.14)
 Loan repayments also arrive as live events: GitHub Actions (`stream.yml`, `stream/producer.py`) sends synthetic events
-to Kafka (Aiven free service, topic `fqf_payment_events_<env>`) every 2 hours; the stream job `lh_fqf_<env>_stream`
+to Kafka (Aiven free service, topic `fqf_payment_events_<env>`) every 2 hours, started on time by the `lh-tick` timer; the stream job `lh_fqf_<env>_stream`
 reads them with Structured Streaming (`src/lh/stream.py`, rules in `config/stream.yml`) in short availableNow runs:
 
 | Layer | Table | What happens |
@@ -158,14 +160,20 @@ synthetic references only. Check: `checks/t32_stream`. Free Edition runs no 24/7
 Live since 23 Oct 2026. Every time below is IST (Asia/Kolkata); GitHub schedules are written in UTC and avoid the
 top of the hour, where GitHub may delay or drop runs. Test and prod each run one job at a time, test after prod.
 
+GitHub's scheduler started some runs hours late or skipped them (Nov 2026), so a small timer on the portfolio
+server, `lh-tick`, starts the simulator, the payment producer and the alert checks on time with GitHub's
+"Run workflow" call (`timed=true`, run names `simulator timer`, `stream timer`, `alerts timer <env>`). GitHub's own
+schedules stay as the fallback; a late run writes or sends nothing that was already done. Its token can only start
+workflows in these two repositories. Details: `docs/runbook.md` section 7.
+
 | When (IST) | What | Does |
 |---|---|---|
-| 00:01, safety run 01:01 | `simulator.yml` | writes yesterday's source files (the safety run writes nothing if the day already exists); if GitHub starts it after the daily job ran, its chain job runs that job again (`ci/chain.py`) |
+| 00:01 (timer), GitHub 00:01 / 01:01 as fallback | `simulator.yml` | writes yesterday's source files (a later run writes nothing once the day exists); if it ever runs after the daily job, its chain job runs that job again (`ci/chain.py`) |
 | 03:00 FQF, 04:00 BHG | `lh_<code>_prod_daily` | prod daily job (BHG after FQF: the group view reads FQF Gold) |
 | 05:00 FQF, 06:00 BHG | `lh_<code>_test_daily` | test daily job |
 | 03:41 to 19:41, every 2 h | `notices.yml` | business notices (figures delayed / up to date again / FQF merged) |
-| 04:53 to 20:53, every 2 h | `alerts.yml` | data alerts for prod (after the prod jobs); 07:07 test; Monday 09:17 weekly digest; 20:49 dev activity |
-| 06:37 to 20:37, every 2 h | `stream.yml` | synthetic payment events to Kafka (test and prod topics) |
+| 04:53 to 20:53, every 2 h (timer) | `alerts.yml` | data alerts for prod (after the prod jobs); 07:07 test, to the Developer only; Monday 09:17 weekly digest; 20:49 dev activity |
+| 06:34 to 20:34, every 2 h (timer) | `stream.yml` | synthetic payment events to Kafka (test and prod topics); the planted failure burst only in the 08:34 and 16:34 sends, so about 2 velocity alerts a day |
 | 07:30 to 21:30, every 2 h | `lh_fqf_prod_stream` | reads the prod events (bronze -> silver -> gold) |
 | 08:50, 14:50, 20:50 | `lh_fqf_test_stream` | reads the test events |
 | 1st of the month, 08:47 | `keepalive.yml` | keeps the scheduled workflows enabled |
@@ -175,6 +183,11 @@ Dev jobs (`lh_fqf_dev_*_<role>`) have no schedule: each person runs their own. D
 
 When something goes wrong (full playbook: `docs/runbook.md`; losing data, secrets or the workspace: `docs/disaster_recovery.md`):
 - A failed task mails the fixers at once; a late or failed prod run also sends one plain "figures delayed" notice.
+- The steps that time out most (`bronze`, `masks`, `stream_bronze`) retry once by themselves, 5 minutes later.
+- If a scheduled alerts or notices run fails, the watchdog (`ci/watchdog.py`) mails the fixers and Management once,
+  reminds once a day while it stays down, and mails "monitoring back" when it works again.
+- Free Edition pauses the workspace after a few days without a sign-in (job runs do not count): the workspace
+  owner signs in every 3 days and checks that the SQL warehouse is running.
 - Re-run a failed test/prod job from Jobs -> the run -> Repair run (Manager in test, Management in prod).
 - A brand-new test/prod job fails its first deploy with "only workspace admins can change the owner of a job":
   Management opens the job -> Permissions, sets `sp_fqf_<env>` = Is Owner and `sp_lh_deploy` = Can Manage, Save,
