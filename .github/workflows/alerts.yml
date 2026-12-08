@@ -16,6 +16,10 @@ run-name: ${{ inputs.timed && format('alerts timer {0}', inputs.env) || 'alerts'
 # timer lh-tick (docs/runbook.md section 7) starts the prod checks (04:53-20:53 IST) and the test check (07:07) on time:
 # workflow_dispatch with timed=true, mode send, run name "alerts timer <env>". It runs exactly like a scheduled run
 # (watchdog included). The schedule below stays as a fallback; a second run sends nothing new (each finding once).
+# 31a: the business notices and the Monday digest were still left to GitHub's scheduler and came hours late (8 Dec:
+# merge notice 13:07 instead of about 05:00; 7 Dec digest 19:45 instead of 09:17). So every "alerts timer prod" run
+# now also starts notices.yml (timed, run name "notices timer prod"), and on Monday the 08:53 IST timer run also sends
+# the weekly digest. Both stay sent once (ops.notice_log); the GitHub schedules stay as fallbacks.
 
 on:
   schedule:
@@ -47,7 +51,7 @@ on:
 
 permissions:
   contents: read
-  actions: read      # 28a: the watchdog reads earlier runs of this workflow
+  actions: write     # 28a: the watchdog reads earlier runs of this workflow; 31a: a timer run starts notices.yml
 
 concurrency:
   group: alerts-${{ github.repository }}
@@ -89,6 +93,36 @@ jobs:
           [ "$WHAT" = dev-activity ] && flags="$flags --dev-activity"
           [ "$SCHEDULED" = yes ] && flags="$flags --scheduled"
           python ci/alerts.py --env "$ENV" $flags
+      - name: Monday 08:53 IST timer run, also the weekly digest (31a; sent once a week, ops.notice_log)
+        if: inputs.timed && inputs.env == 'prod' && inputs.what == 'alerts'
+        timeout-minutes: 12
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.LH_NOTICES_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.LH_NOTICES_CLIENT_SECRET }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+          MAIL_DEVELOPER: ${{ secrets.MAIL_DEVELOPER }}
+          MAIL_TEAMLEAD: ${{ secrets.MAIL_TEAMLEAD }}
+          MAIL_MANAGER: ${{ secrets.MAIL_MANAGER }}
+          MAIL_MANAGEMENT: ${{ secrets.MAIL_MANAGEMENT }}
+        run: |
+          day=$(TZ=Asia/Kolkata date +%u); hour=$(TZ=Asia/Kolkata date +%H)
+          if [ "$day" = 1 ] && { [ "$hour" = 08 ] || [ "$hour" = 09 ]; }; then
+            python ci/alerts.py --env prod --digest --scheduled
+          else
+            echo "not the Monday 08:53 IST run, no digest"
+          fi
+      - name: Timer run, start the business notices now (31a, notices.yml with timed=true)
+        if: always() && inputs.timed && inputs.env == 'prod' && inputs.what == 'alerts'
+        continue-on-error: true   # if this fails, notices.yml still runs from its own schedule (fallback)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run notices.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f env=prod -f mode=send -f timed=true \
+            || { echo "::warning::could not start notices.yml; its own schedule runs it later"; exit 1; }
+          echo "started notices.yml on $GITHUB_REF_NAME (notices timer prod)"
       - name: Watchdog, mail the fixers when this scheduled check fails or recovers (28a, ci/watchdog.py)
         if: always() && (github.event_name == 'schedule' || inputs.timed)
         env:
