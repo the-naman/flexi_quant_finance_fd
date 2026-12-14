@@ -3,6 +3,8 @@ Databricks lakehouse of Flexi Quant Finance (FQF, the acquired lender), built to
 feeds the group view in `bio_health_group_hd`. Includes the real-time payment stream.
 
 **Status:** live in dev, test and prod since 23 Oct 2026. All data is synthetic (no real people).
+Both companies in one place: [bhg-fqf-lakehouse](https://github.com/the-naman/bhg-fqf-lakehouse).
+Live dashboard (counts only): [lh.kumarnaman.com](https://lh.kumarnaman.com).
 
 ## The problem
 A healthcare group (BHG) acquired a lender (FQF). The parent had standard pipelines; the child's data was spread over
@@ -55,8 +57,8 @@ catalogs with `bronze`, `silver`, `gold` and `ops`; BHG prod reads FQF prod Gold
   secret scanning with push protection, Dependabot, CodeQL. All data is synthetic.
 
 ## Read more
-`docs/runbook.md` (operations), `docs/disaster_recovery.md`, `docs/performance.md`, `docs/adr/` (11 decisions),
-`CHANGELOG.md`. Each section below covers one part of the build.
+`docs/runbook.md` (operations), `docs/disaster_recovery.md`, `docs/performance.md`, `docs/drills/`, `docs/adr/`
+(11 decisions), `CHANGELOG.md`. Each section below covers one part of the build.
 
 ## Layout
 | Folder | What it holds |
@@ -121,7 +123,7 @@ a failed deploy goes to the fixers and Management only, never to the Business Ma
 | a task failed | Databricks (`config/jobs.yml` notify) | at once, to the fixers |
 | figures delayed / up to date again, FQF merged | `ci/notices.py` (`notices.yml`) | business notice, once each |
 | data alert | `ci/alerts.py` (`alerts.yml`, every 2 h) | refused file, Silver rebuilt from Bronze, quarantine spike, new source column, BHG: group merge waiting, over-limit customers changed; FQF: failed-payment velocity, payment stream health (no finished run, no Kafka events, too many messages left out) |
-| weekly digest | `ci/alerts.py --digest` (Monday 09:17 IST) | runs and failures, freshness, quarantine, new columns, group numbers, payment stream (FQF), mails sent |
+| weekly digest | `ci/alerts.py --digest` (Monday 08:53 IST with the prod timer run; GitHub's 09:17 schedule as fallback) | runs and failures, freshness, quarantine, new columns, group numbers, payment stream (FQF), mails sent |
 | dev activity | `ci/alerts.py --env dev --dev-activity` (daily 20:49 IST) | every dev job run of the day, to Developer and Team Lead (requirement 10) |
 | your own dev run | Databricks (`config/jobs.yml` notify.dev) | each person's dev job mails only its owner, on failure and on success |
 
@@ -162,8 +164,9 @@ top of the hour, where GitHub may delay or drop runs. Test and prod each run one
 
 GitHub's scheduler started some runs hours late or skipped them (Nov 2026), so a small timer on the portfolio
 server, `lh-tick`, starts the simulator, the payment producer and the alert checks on time with GitHub's
-"Run workflow" call (`timed=true`, run names `simulator timer`, `stream timer`, `alerts timer <env>`). GitHub's own
-schedules stay as the fallback; a late run writes or sends nothing that was already done. Its token can only start
+"Run workflow" call (`timed=true`, run names `simulator timer`, `stream timer`, `alerts timer <env>`). Since 31a each
+prod alert check then starts the business notices (`notices timer prod`), and its Monday 08:53 run also sends the
+weekly digest. GitHub's own schedules stay as the fallback; a late run writes or sends nothing that was already done. Its token can only start
 workflows in these two repositories. Details: `docs/runbook.md` section 7.
 
 | When (IST) | What | Does |
@@ -171,8 +174,8 @@ workflows in these two repositories. Details: `docs/runbook.md` section 7.
 | 00:01 (timer), GitHub 00:01 / 01:01 as fallback | `simulator.yml` | writes yesterday's source files (a later run writes nothing once the day exists); if it ever runs after the daily job, its chain job runs that job again (`ci/chain.py`) |
 | 03:00 FQF, 04:00 BHG | `lh_<code>_prod_daily` | prod daily job (BHG after FQF: the group view reads FQF Gold) |
 | 05:00 FQF, 06:00 BHG | `lh_<code>_test_daily` | test daily job |
-| 03:41 to 19:41, every 2 h | `notices.yml` | business notices (figures delayed / up to date again / FQF merged) |
-| 04:53 to 20:53, every 2 h (timer) | `alerts.yml` | data alerts for prod (after the prod jobs); 07:07 test, to the Developer only; Monday 09:17 weekly digest; 20:49 dev activity |
+| 04:53 to 20:53, every 2 h (timer) | `alerts.yml` | data alerts for prod (after the prod jobs); 07:07 test, to the Developer only; Monday 08:53 also the weekly digest (GitHub 09:17 as fallback); 20:49 dev activity |
+| right after each prod alerts timer run; GitHub 03:41 to 19:41 every 2 h as fallback | `notices.yml` | business notices (figures delayed / up to date again / FQF merged) |
 | 06:34 to 20:34, every 2 h (timer) | `stream.yml` | synthetic payment events to Kafka (test and prod topics); the planted failure burst only in the 08:34 and 16:34 sends, so about 2 velocity alerts a day |
 | 07:30 to 21:30, every 2 h | `lh_fqf_prod_stream` | reads the prod events (bronze -> silver -> gold) |
 | 08:50, 14:50, 20:50 | `lh_fqf_test_stream` | reads the test events |
