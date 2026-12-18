@@ -48,6 +48,9 @@ spark.createDataFrame(
         (NOW - dt.timedelta(days=10), code, "test", "bronze.payments", "rejected", 0, "old file"),
         (NOW - dt.timedelta(hours=4), code, "test", "silver_rebuild", "success", 100, "12 tables replayed"),
         (NOW - dt.timedelta(hours=3), code, "test", "gold", "success", 5, "ok"),
+        # 32a: the same table waited twice today -> one finding (one mail per table and day)
+        (NOW - dt.timedelta(hours=3, minutes=5), code, "test", "silver.slips", "waiting", 0, "OCR model off"),
+        (NOW - dt.timedelta(hours=3, minutes=1), code, "test", "silver.slips", "waiting", 0, "OCR model off"),
     ],
     "run_ts timestamp,company string,env string,job string,status string,rows bigint,message string",
 ).write.saveAsTable("ops.audit_runs")
@@ -187,6 +190,7 @@ check("scheduled quiet before live", "not live yet" in o and not SENT, o)
 o = run("--env", "test", "--dry-run")
 check("dry-run lists rejected file (recent only)", "payments_20261021_00.csv" in o and "old file" not in o, o)
 check("dry-run lists rebuild", "rebuilt from Bronze" in o)
+check("dry-run lists a waiting table once (32a)", o.count("silver.slips is waiting") == 1 and "OCR model off" in o, o)
 check("dry-run lists quarantine spike 55 vs avg 5", "55 new quarantine rows" in o and "5.0" in o, o)
 check("dry-run lists only unplanned column", "upi_handle" in o and "preferred_language" not in o, o)
 if code == "bhg":
@@ -205,7 +209,7 @@ check(
 )
 check("subject names the kinds", m["Subject"].startswith("[") and "Data alert:" in m["Subject"], m["Subject"])
 check("data alert is an amber HTML mail (28d)", "#b7791f" in m.get_body(("html",)).get_content())
-n_kinds = 6 if code == "bhg" else 4
+n_kinds = 7 if code == "bhg" else 5  # 32a: + the waiting table
 check(
     "findings recorded once each",
     spark.sql("SELECT count(*) FROM ops.notice_log WHERE notice LIKE 'alert_%'").first()[0] == n_kinds,

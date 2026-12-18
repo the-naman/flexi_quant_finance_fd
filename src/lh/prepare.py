@@ -13,6 +13,10 @@ import re
 from pyspark.sql import functions as F
 
 KEEP = ["_source_file", "_business_date", "_ingest_ts", "id_fingerprint"]
+# 32a: what Databricks answers when the workspace may not use the AI model behind ai_parse_document (seen on Free
+# Edition from 17 Dec 2026: "[INTERNAL_ERROR] Remote session creation failed: PERMISSION_DENIED: Access to this model
+# is disabled for your workspace ... model-access approval"). Only this case waits; any other error still fails.
+MODEL_OFF = re.compile(r"Access to this model is disabled|model-access approval", re.IGNORECASE)
 IST = "Asia/Kolkata"
 
 
@@ -237,7 +241,17 @@ def deposit_slip(spark, df, spec):
     The image is read by the Databricks AI function ai_parse_document (OCR); the result is parsed
     on the driver. A slip that fails a control (see read_slip) is rejected with the reason."""
     keep = [c for c in KEEP if c in df.columns]
-    parsed = df.select(F.expr("CAST(ai_parse_document(content) AS STRING)").alias("_parsed"), *keep).collect()
+    try:
+        parsed = df.select(F.expr("CAST(ai_parse_document(content) AS STRING)").alias("_parsed"), *keep).collect()
+    except Exception as e:  # noqa: BLE001 - only the "model not available" answer becomes a wait; the rest is raised
+        if not MODEL_OFF.search(str(e)):
+            raise
+        from lh.silver import Waiting
+
+        raise Waiting(
+            "the OCR model behind ai_parse_document is not available in this workspace; the deposit slips wait in "
+            "Bronze and are read on the first run after access returns"
+        ) from None
     out = []
     for f in parsed:
         meta = tuple(f[c] for c in keep)
