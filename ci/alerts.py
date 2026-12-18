@@ -289,6 +289,17 @@ if has_audit:
         found.append(
             ("rebuild", ts, f"Silver failed its checkpoint and was rebuilt from Bronze at {ist(ts)} ({status}): {msg}")
         )
+    # 32a: a Silver table that waits for an outside service (lh/silver.py Waiting); one mail per table and day
+    for job, ts, msg in sql(f"""SELECT job, CAST(max(run_ts) AS STRING), max_by(message, run_ts) FROM ops.audit_runs
+                                WHERE status = 'waiting' AND run_ts >= current_timestamp() - INTERVAL {days} DAYS
+                                GROUP BY job ORDER BY job"""):
+        found.append(
+            (
+                "waiting",
+                f"{job}|{ist(ts)[:11]}",  # IST day: one mail per table and day
+                f"{job} is waiting (last run {ist(ts)}): {msg}. Everything else ran; the table catches up by itself.",
+            )
+        )
 
 if exists("gold", "v_health_quarantine_daily"):
     qs = acfg["quarantine_spike"]
@@ -438,6 +449,7 @@ if not found:
 titles = {
     "rejected": "Files refused by Bronze",
     "rebuild": "Silver rebuilt from Bronze",
+    "waiting": "Tables waiting",
     "quarantine": "Quarantine spike",
     "rescued": "New source columns",
     "backlog": "Group merge waiting",

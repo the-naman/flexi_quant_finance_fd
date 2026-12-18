@@ -23,6 +23,12 @@ it there (or from the real Bronze column, if Bronze ever has one). add_new_colum
 Silver table (ALTER TABLE) and moves the watermark back to just before the first Bronze row that carries it,
 so rows already processed without it are read once more and get the value (backfill). A re-read row
 replaces the stored one; a NULL new column leaves the SCD2 change hash as it was, so no false versions.
+
+Waiting tables (32a): a prepare step that needs an outside service which is not available right now (for example
+the Databricks AI model behind ai_parse_document) raises Waiting. load_table() then writes nothing for that table,
+keeps its watermark (the same Bronze rows are read again next run), records status "waiting" in ops.audit_runs
+(ci/alerts.py mails it once a day) and lets the other tables and Gold run. The checkpoint shows the table as
+"wait"; only its "rows" rule is relaxed (an empty table may be waiting for its very first rows).
 """
 
 import os
@@ -33,6 +39,14 @@ import yaml
 from pyspark.sql import Window, functions as F
 
 from lh import common
+
+
+class Waiting(Exception):  # noqa: N818 - a state, not an error: the table waits for the next run
+    """A prepare step cannot run now because an outside service it needs is unavailable. Nothing is written and
+    the watermark stays, so the next run reads the same Bronze rows again."""
+
+
+WAITING = {}  # table -> reason, for the tables waiting in this run (read by checkpoint)
 
 FAKE_NULLS = ["", "null", "n/a", "na", "none", "-"]
 CITY_ALIASES = {
@@ -579,8 +593,26 @@ def add_new_columns(spark, cfg, table, spec):
 
 
 def load_table(spark, cfg, table, spec):
+    """Bronze -> silver for one table. A table whose prepare step raises Waiting is skipped for this run (see the
+    module note): its result counts are 0 and "waiting" is 1."""
     add_new_columns(spark, cfg, table, spec)
-    return (load_scd2 if spec.get("mode") == "scd2" else load_latest)(spark, cfg, table, spec)
+    try:
+        out = (load_scd2 if spec.get("mode") == "scd2" else load_latest)(spark, cfg, table, spec)
+    except Waiting as w:
+        WAITING[table] = str(w)
+        common.log_run(spark, cfg, f"silver.{table}", "waiting", 0, str(w))
+        print(f"{table}: WAITING - {w}")
+        return {
+            "rows": 0,
+            "quarantined": 0,
+            "orphan_wait": 0,
+            "orphan_accepted": 0,
+            "inserted": 0,
+            "updated": 0,
+            "waiting": 1,
+        }
+    WAITING.pop(table, None)
+    return out
 
 
 def build_id_map(spark, cfg, name, m):
@@ -643,22 +675,29 @@ def checkpoint(spark, cfg, tables, max_quarantine_pct=5.0, small_table_rows=2):
     out, ok = [], True
     print(f"{'table':20} {'rows':>7} {'keys':>7} {'rejected':>8} {'allowed':>7}  result")
     for table, spec in tables.items():
-        df = spark.table(f"{cat}.silver.{table}")
-        if spec.get("mode") == "scd2":
-            df = df.filter("is_current")
-        r = df.agg(F.count("*").alias("n"), F.countDistinct(*spec["key"]).alias("k")).first()
+        waits = table in WAITING  # 32a: a waiting table may still be empty (or not exist yet); its other rules stay
+        if waits and not spark.catalog.tableExists(f"{cat}.silver.{table}"):
+            r = {"n": 0, "k": 0}
+        else:
+            df = spark.table(f"{cat}.silver.{table}")
+            if spec.get("mode") == "scd2":
+                df = df.filter("is_current")
+            r = df.agg(F.count("*").alias("n"), F.countDistinct(*spec["key"]).alias("k")).first()
         bad = rejected.get(table, 0)
         allowed = max(small_table_rows, int((r["n"] + bad) * max_quarantine_pct / 100))
         failed = [
             name
-            for name, wrong in (("rows", r["n"] == 0), ("unique", r["n"] != r["k"]), ("rejected", bad > allowed))
+            for name, wrong in (
+                ("rows", r["n"] == 0 and not waits),
+                ("unique", r["n"] != r["k"]),
+                ("rejected", bad > allowed),
+            )
             if wrong
         ]
         ok = ok and not failed
-        print(
-            f"{table:20} {r['n']:>7} {r['k']:>7} {bad:>8} {allowed:>7}  {'FAIL ' + ','.join(failed) if failed else 'pass'}"
-        )
-        out.append((table, "checkpoint", r["n"], len(failed), "fail" if failed else "pass"))
+        result = "FAIL " + ",".join(failed) if failed else ("wait" if waits else "pass")
+        print(f"{table:20} {r['n']:>7} {r['k']:>7} {bad:>8} {allowed:>7}  {result}")
+        out.append((table, "checkpoint", r["n"], len(failed), "fail" if failed else ("wait" if waits else "pass")))
     spark.createDataFrame(out, "table_name string, rule string, checked long, failed long, status string").select(
         F.current_timestamp().alias("run_ts"), "*"
     ).write.mode("append").saveAsTable(f"{cat}.ops.dq_results")

@@ -3,6 +3,18 @@
 Notable changes to this platform, newest first (same file in both repos). Format based on Keep a Changelog; dates in IST.
 
 ## Unreleased (dev)
+### Fixed (32a)
+- One unavailable outside service no longer stops the whole night. On 17 and 18 Dec 2026 `lh_fqf_prod_daily` and
+  `lh_fqf_test_daily` failed in Silver with `InternalError`: Databricks had switched off the AI model behind
+  `ai_parse_document` for the workspace ("Access to this model is disabled for your workspace"), so the deposit slips
+  (`cash_deposit_slips`, PNG images read by OCR) could not be read; `silver_rebuild` hit the same wall and Gold,
+  the group merge and the dashboards stayed on 16 Dec. Now a prepare step may raise `silver.Waiting`: that table writes
+  nothing, keeps its watermark (the same Bronze rows are read again on the next run), records status `waiting` in
+  `ops.audit_runs` and shows `wait` in the checkpoint; every other table, the reconciliations and Gold run as usual.
+  Only the "model not available" answer waits (`lh/prepare.py` MODEL_OFF); any other error still fails the task.
+  `ci/alerts.py` mails a waiting table once per table and day ("Tables waiting"). Cash-vs-slip reconciliation
+  compares only slip periods already read, so waiting slips make no false differences. Tests: scenario
+  `silver_wait` (both repos; the OCR part runs in FQF only) and the alerts scenario.
 ### Changed (31a)
 - Business notices and the Monday digest on time: on 8 Dec the group merge notice for 07 Dec went out at 13:07
   (the group run had finished at 04:08) and the 7 Dec weekly report at 19:45 (planned 09:17), because both were still
