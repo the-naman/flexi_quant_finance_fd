@@ -37,6 +37,7 @@ test or prod by hand. A prod problem that cannot wait uses the hotfix path (READ
 |---|---|---|---|
 | Databricks mail "task failed" (test/prod) | Jobs -> the run -> failed task output | transient (timeout, cluster, network): Repair run. Code or data: fix in dev, promote (or hotfix) | fixers; repair: Manager (test), Management (prod) |
 | Silver checkpoint failed | task `silver_rebuild` ran on its own (Silver rebuilt from Bronze) | if the rebuild passed: nothing; if it failed: read its output, fix in dev | fixers |
+| Tables waiting (32a) | alert "Tables waiting": a Silver table could not use an outside service (today only the deposit-slip OCR, `ai_parse_document`) | nothing to repair in code: the table catches up by itself on the first run after the service returns; if it waits for days, check the model access of the workspace (Databricks account verification) | fixers |
 | Notice "figures are delayed" | the last prod run (failed, stuck over 3 h, or none for 26 h) | repair or start the run; the "up to date again" notice follows by itself | Management |
 | Alert "files refused by Bronze" | file name and reason in the mail; file in `bronze/rejected/` | ask the source for a corrected file and put it into `landing/`; the next run loads it | Developer |
 | Alert "quarantine spike" | dashboard data_health, view `v_health_quarantine` (table, rule, count) | source data problem: tell the source owner; rule problem: fix the rule in dev | Developer, Team Lead |

@@ -18,6 +18,7 @@ SCENARIOS = [
     ("stream_logic", None, True, True),  # watermark, de-duplication, windows, late and broken events
     ("stream_views", None, True, True),  # stream BI views, dashboard queries, masks on the Gold windows only
     ("dictionary", None, True, False),  # table, column and view descriptions in the catalog
+    ("silver_wait", None, True, False),  # 32a: a table waits for an outside service instead of failing Silver
 ]
 
 
