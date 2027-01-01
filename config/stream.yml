@@ -9,6 +9,10 @@ max_offsets_per_run: 20000               # upper bound of events one run reads
 watermark: 15 minutes                    # events older than the newest event minus this are too late (dropped)
 window: 10 minutes                       # failed payments are counted per customer in 10-minute windows
 alert_failed: 3                          # 3 or more failed payments in one window = velocity alert
+customer_ref:                            # 33a: events name a real FQF customer by pseudonym, never by id (src/lh/payref.py):
+  prefix: CR                             #   customer_ref = prefix + first `digits` hex of sha256(salt + customer_id)
+  salt: lh-pay-                          # BHG turns it back into the customer for the group view. Not a secret: it only
+  digits: 16                             # keeps real ids out of the unmasked stream tables (ids are tokens elsewhere)
 producer:
   live: {dev: false, test: true, prod: true}   # scheduled sends (dev only by hand)
   events: 300                            # per run; plus planted cases: duplicates, late events, a failure burst, bad JSON

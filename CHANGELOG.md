@@ -3,6 +3,23 @@
 Notable changes to this platform, newest first (same file in both repos). Format based on Keep a Changelog; dates in IST.
 
 ## Unreleased (dev)
+### Added (33a)
+- Failed loan payments from the FQF payment stream in the group view. The producer used made-up references
+  (`SC0001`...), so no payment event could be tied to a customer. It now picks real customers of the same environment
+  (the simulator's customers up to yesterday, IST, deleted ones left out) and sends each one as a pseudonym, never the
+  id: `customer_ref = CR + first 16 hex of sha256("lh-pay-" + customer_id)` (config/stream.yml `customer_ref`,
+  `lh/payref.py`, same rule in SQL). The stream's Bronze and Silver carry no masks (a streaming source cannot), so
+  real ids stay out of them. BHG's nightly group run turns the pseudonym back into the FQF customer, then into the group
+  person: new Gold table `group_payment_risk` (one row per person: a person with two FQF customer ids, or who is also a
+  BHG patient, is one row), view `v_group_payment_risk` and a tile on `group_overview`. Built in the nightly BHG run
+  (prod 04:00, test 06:00 IST), so it shows the stream up to that night; the velocity alert mail stays as it was (right away). Events sent before
+  33a match no customer and are left out. No new grant: `sp_bhg_<env>` already reads `fqf_<env>.gold`, where
+  `payment_failure_windows` lives (clear for `lh_group_reader` in test and prod). While the stream has not run in an
+  environment the table is built empty (`lh/gold_sql.pay_windows`); `t00_job_smoke` allows it to be empty. Checks:
+  `t34_group_payments` (BHG), `t26_bi_views`, a `t00_job_smoke` WARN when new events exist but nobody matched; tests: `tests/test_payref.py`, producer test, scenario `group_payments`.
+### Fixed (32b)
+- `t00_job_smoke` (FQF) counts the Silver status `waiting` (32a) as a WARN ("no table waiting for an outside
+  service"), not as a failed stage: the first run after 32a (18 Dec) failed only in the smoke for that reason.
 ### Fixed (32a)
 - One unavailable outside service no longer stops the whole night. On 17 and 18 Dec 2026 `lh_fqf_prod_daily` and
   `lh_fqf_test_daily` failed in Silver with `InternalError`: Databricks had switched off the AI model behind

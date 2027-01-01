@@ -7,7 +7,9 @@ its checkpoint, so nothing is read twice and a missed run is caught up by the ne
                                          watermark) removed; events later than the watermark dropped
   Gold    gold.payment_failure_windows   failed payments per customer per 10-minute window (written when the window is
                                          closed by the watermark), is_alert = failed_payments >= alert_failed
-Events carry synthetic references only (customer_ref, loan_ref), never personal values. Rules: config/stream.yml.
+Events carry synthetic references only (customer_ref, loan_ref), never personal values; since 33a customer_ref is the
+pseudonym of a real FQF customer id (src/lh/payref.py), so BHG can add the payments to the group view.
+Rules: config/stream.yml.
 """
 
 import os

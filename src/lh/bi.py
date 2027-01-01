@@ -22,6 +22,7 @@ to whoever reads the view (Unity Catalog checks the reader, not the view). They 
          v_group_kpi             headline numbers
          v_group_exposure        people owing the group, by city and flags
          v_group_customers       people by match method, shared or not, city
+         v_group_payment_risk    33a: people with failed loan payments (FQF payment stream), by city and flags
 """
 
 from lh import dictionary
@@ -104,12 +105,21 @@ VIEWS = {
             SELECT match_method, is_bhg_patient, is_fqf_customer, is_shared, city, count(*) AS people
             FROM {cat}.gold.dim_group_customer WHERE group_customer_key <> -1
             GROUP BY ALL""",
+        "v_group_payment_risk": """
+            SELECT c.city, c.is_shared, r.alert_windows_7d > 0 AS alert_7d,
+                   count(*) AS people, sum(r.failure_windows) AS failure_windows,
+                   sum(r.failed_payments) AS failed_payments, sum(r.failed_amount) AS failed_amount,
+                   sum(r.alert_windows) AS alert_windows, sum(r.failed_payments_7d) AS failed_payments_7d,
+                   sum(r.alert_windows_7d) AS alert_windows_7d, max(r.as_of_date) AS as_of_date
+            FROM {cat}.gold.group_payment_risk r
+            JOIN {cat}.gold.dim_group_customer c USING (group_customer_key)
+            GROUP BY ALL""",
     },
 }
 
 
-# A view whose source table may not exist yet (the stream job creates it on its first run) is built empty, with the
-# same columns, so dashboards, t00 and t26 keep working in a new environment.
+# A view whose source table may not exist yet (the stream job creates it on its first run; 33a: the group run creates
+# group_payment_risk) is built empty, with the same columns, so dashboards, t00 and t26 keep working in a new environment.
 EMPTY_UNTIL = {
     "v_fqf_payments_live": (
         "silver.payment_events",
@@ -124,6 +134,15 @@ EMPTY_UNTIL = {
         SELECT CAST(NULL AS TIMESTAMP) AS window_start_ist, CAST(NULL AS TIMESTAMP) AS window_end_ist,
                CAST(NULL AS STRING) AS customer_ref, CAST(NULL AS INT) AS failed_payments,
                CAST(NULL AS DECIMAL(28,2)) AS failed_amount WHERE FALSE""",
+    ),
+    "v_group_payment_risk": (  # 33a: built by the group run; empty only before its first run after the deploy
+        "gold.group_payment_risk",
+        """
+        SELECT CAST(NULL AS STRING) AS city, CAST(NULL AS BOOLEAN) AS is_shared, CAST(NULL AS BOOLEAN) AS alert_7d,
+               CAST(0 AS BIGINT) AS people, CAST(0 AS BIGINT) AS failure_windows, CAST(0 AS BIGINT) AS failed_payments,
+               CAST(NULL AS DECIMAL(28,2)) AS failed_amount, CAST(0 AS BIGINT) AS alert_windows,
+               CAST(0 AS BIGINT) AS failed_payments_7d, CAST(0 AS BIGINT) AS alert_windows_7d,
+               CAST(NULL AS DATE) AS as_of_date WHERE FALSE""",
     ),
 }
 

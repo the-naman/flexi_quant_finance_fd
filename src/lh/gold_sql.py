@@ -11,7 +11,7 @@ Same file in both repos."""
 import os
 import re
 
-from lh import common, gold
+from lh import common, gold, payref
 
 PARAM = re.compile(r"(?<![:\w]):([A-Za-z_]\w*)")
 COMMENT = re.compile(r"--[^\n]*")
@@ -69,6 +69,25 @@ def company(spark, cfg):
     return run(spark, cfg, g["sql_build"][cfg["code"]], params)
 
 
+PAY_WINDOWS = "gold.payment_failure_windows"  # 33a: the FQF stream Gold, filled by the FQF stream job
+PAY_COLUMNS = (
+    "window_start timestamp, customer_ref string, failed_payments int, failed_amount decimal(28,2), "
+    "is_alert boolean, first_failed_ts timestamp, last_failed_ts timestamp"
+)
+
+
+def pay_windows(spark, table):
+    """Temp view _pay_windows for gold/sql/group/group_payment_risk.sql: the FQF payment windows of the same
+    environment, or an empty table with the same columns while the FQF stream has not run there yet (a new or dev
+    environment), so the group run never depends on the stream job."""
+    cols = [c.split()[0] for c in PAY_COLUMNS.split(", ")]
+    if spark.catalog.tableExists(table):
+        df = spark.table(table).select(*cols)
+    else:
+        df = spark.createDataFrame([], PAY_COLUMNS)
+    df.createOrReplaceTempView("_pay_windows")
+
+
 def group_tables(spark, cfg, env):
     """The group Gold of the parent (config/group.yml, sql_build). Reads the FQF Gold of the same environment."""
     from lh import group
@@ -81,5 +100,7 @@ def group_tables(spark, cfg, env):
             rows, "company_code string, company_name string, role string, industry string"
         ).createOrReplaceTempView("_cfg_companies")
     )
+    pay_windows(spark, f"{src}.{PAY_WINDOWS}")
     params = {"fqf_catalog": src, "ic_payer_type": grp["intercompany"]["bhg_payer_type"]}
+    params.update(payref.sql_params(payref.rule(common.repo_root())))
     return run(spark, cfg, grp["sql_build"], params)

@@ -154,9 +154,11 @@ mailed once by `ci/alerts.py`, and the dashboard `fqf_lending_<env>` has a page 
 `v_fqf_payments_live`: payments per IST day, hour, method and status; `v_fqf_payment_alerts`: alert windows).
 Privacy: `gold.payment_failure_windows.customer_ref` is masked as a token in test/prod (`config/privacy.yml`), so
 alert mails and the dashboard show tokens to everyone outside the clear groups. Bronze and Silver payment_events carry
-no masks on purpose: Databricks cannot stream from a masked table; they hold synthetic references only. Security: Kafka user `lh_producer` may only write, `lh_consumer_<env>` may only read its
+no masks on purpose: Databricks cannot stream from a masked table; they hold references only, never an id (33a:
+`customer_ref` is a pseudonym of a real FQF customer id, rule in `config/stream.yml` `customer_ref`; BHG turns it
+back into the group person for `gold.group_payment_risk`). Security: Kafka user `lh_producer` may only write, `lh_consumer_<env>` may only read its
 own topic (Aiven ACL); the consumer password of each environment sits only in its own scope `lh_<env>`. Events carry
-synthetic references only. Check: `checks/t32_stream`. Free Edition runs no 24/7 streams, hence scheduled runs.
+references only (loan_ref synthetic, customer_ref a pseudonym). Check: `checks/t32_stream`. Free Edition runs no 24/7 streams, hence scheduled runs.
 
 ## Go-live: schedule and operations (5.13)
 Live since 23 Oct 2026. Every time below is IST (Asia/Kolkata); GitHub schedules are written in UTC and avoid the
