@@ -45,6 +45,7 @@ test or prod by hand. A prod problem that cannot wait uses the hotfix path (READ
 | Alert "group merge waiting" (BHG) | FQF daily run of that env | run FQF, then BHG task `group` (Repair run) | Management (prod) |
 | Alert "over-limit customers" (BHG) | dashboard group_overview, `v_group_exposure` | business information, no technical action | Manager |
 | Red alert "failed-payment velocity" (FQF, always its own mail) | `v_fqf_payment_alerts` (customer reference is a token) | business follow-up of that customer | Manager |
+| 33a: failed payments in the group view (BHG `group_overview`, tile "Failed loan payments by city, last 7 days") | `v_group_payment_risk`; `checks/t34_group_payments` | built in the nightly BHG run (prod 04:00, test 06:00 IST; up to that night, not live). Empty = no matched failures yet (dev, or no event since 33a); t34 "no FQF customer" = old `SC...` events, customers not loaded yet in that env, or removed after the event, all expected. t00 WARN "nobody matched" = check the rule in `config/stream.yml` is the same in both repos | Developer |
 | Alert "payment stream health" (FQF) | Jobs -> `lh_fqf_<env>_stream`; Actions -> stream | no finished run: repair the job, check the Kafka login (scope `lh_<env>`); no events: are there "stream timer" runs every 2 h (no: section 7, VPS timer), then the producer run and the topic; many left out: look at broken/late rows in Bronze | Developer |
 | GitHub mail "Deploy FAILED" | Actions -> deploy -> the log | new job: "only workspace admins can change the owner": Management sets the job account Is Owner and `sp_lh_deploy` Can Manage, then Re-run all jobs. Else fix and re-run | Management, fixers |
 | Smoke WARN "this run loaded new source files" (0 files) | Actions -> simulator: did it run before the job? | GitHub started the simulator late; its chain job (`ci/chain.py`) starts the daily job again (FQF, then BHG) once the files are written. If the simulator did not run at all: run it by hand (env test/prod); the chain follows | Developer |
@@ -89,7 +90,8 @@ key, Gold is rebuilt in full, stream steps resume from their checkpoints, every 
 
 ## 6. Useful checks
 `t00_job_smoke` (end of every run), `t28_jobs` (jobs = config), `t29_role_access` (access per person),
-`t15_masks_applied`, `t26_bi_views`, `t31_refresh`, `t32_stream`, `t33_dictionary`, `setup_once/notebook/02_verify_setup`.
+`t15_masks_applied`, `t26_bi_views`, `t31_refresh`, `t32_stream` (FQF), `t33_dictionary`, `t34_group_payments` (BHG),
+`setup_once/notebook/02_verify_setup`.
 Alerts by hand: Actions -> alerts -> env, what, mode dry-run (prints, sends nothing).
 
 Note: GitHub's free scheduler may start scheduled workflows late or skip runs at busy times (seen 24 Oct 2026: simulator 3 h late, notices about every 6 h instead of 2 h; 11-12 Nov: 3 of 16 producer runs and 4 of 18 prod alert checks). Alerts and notices are sent once whenever they run, and the simulator chain restores the order source files -> daily job. The producer cannot wait (a stream run with no events is lost), so it and the alerts are started on time by the VPS timer (section 7).
